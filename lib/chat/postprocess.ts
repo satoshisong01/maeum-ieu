@@ -443,6 +443,76 @@ export function stripGradingOnAnswer(text: string): string {
 }
 
 /**
+ * 모델 메타(계획·지시) 블록 제거 — 모델이 프롬프트 규칙을 한국어로 풀어 쓴 '작업 메모'를 괄호에 담아 답에 섞었다.
+ *   2026-12-11 문자 대화(계산 확인 답 턴)에서 화면·저장·음성으로 그대로 나갔다:
+ *   "…정확하시네요. (사용자 발화: "…" -> 계산 문제 정답 맞힘. 규칙: 1. 2문장 이내, 120자 이내. 2. 자기소개 필수 (…). … 5. 질문은 하나만. ) 계산도…"
+ *   기존 누출 가드는 프롬프트 원문 부분열·영문 사고 표지만 봐서 이런 의역을 못 잡았다.
+ * 판정은 괄호 블록 단위(중첩 포함, 끝까지 안 닫히면 끝까지 — 스트림 끝·잘린 응답). 블록 안에
+ *   강한 표지 하나(사용자 발화: · N자/N문장 이내 · 자기소개 필수 · 응답 방향:) 또는
+ *   약한 표지 둘 이상(-> · 번호 목록 "1. … 2. …" · 규칙: · 호칭은 · 질문은 하나)이면 블록째 지운다.
+ * ⚠ 평범한 괄호("(웃음)", "(동백 아가씨)", "(아침, 저녁)", "(KTX → 두 시간 반)", 끝말잇기 "(규칙: 끝 글자로 잇기)")는
+ *   표지가 없거나 하나뿐이라 그대로 둔다. '지시:'는 표지로 쓰지 않는다 — "(의사 지시: 식후 30분)" 같은 복약 안내가 지워진다.
+ *   괄호 밖 문장은 건드리지 않는다. 지우고 나서 글자가 안 남으면 빈 문자열 — 호출부 폴백이 나간다.
+ */
+const META_STRONG_RE: RegExp[] = [
+  /사용자\s*(?:발화|입력|메시지)?\s*[:：]/,
+  /\d+\s*(?:[~∼-]\s*\d+\s*)?(?:자|글자|문장)\s*이내/,
+  /자기\s*소개\s*(?:필수|금지|생략)/,
+  /(?:응답|답변)\s*(?:방향|전략|계획)\s*[:：]/,
+];
+const META_WEAK_RE: RegExp[] = [
+  /->|→|=>|⇒/,
+  /(?:^|[\s(（[])1\s*[.)]\s*\S[\s\S]*?\s2\s*[.)]\s*\S/,
+  /규칙\s*[:：]/,
+  /호칭\s*(?:은|는|[:：])/,
+  /질문\s*(?:은|는)?\s*(?:하나|한\s*개|1개)/,
+];
+const BRACKET_OPEN = "(（[";
+const BRACKET_CLOSE = ")）]";
+
+function isMetaBlock(block: string): boolean {
+  if (META_STRONG_RE.some((re) => re.test(block))) return true;
+  return META_WEAK_RE.filter((re) => re.test(block)).length >= 2;
+}
+
+export function stripMetaInstructionBlocks(text: string): string {
+  if (!text || !/[(（[]/.test(text)) return text;
+  const kept: string[] = [];
+  let last = 0;
+  const drop = (start: number, end: number) => {
+    if (!isMetaBlock(text.slice(start, end))) return;
+    kept.push(text.slice(last, start));
+    last = end;
+  };
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (BRACKET_OPEN.includes(text[i])) { if (depth++ === 0) start = i; }
+    else if (BRACKET_CLOSE.includes(text[i]) && depth > 0 && --depth === 0) drop(start, i + 1);
+  }
+  if (depth > 0) drop(start, text.length); // 끝까지 안 닫힌 블록
+  if (last === 0) return text;
+  kept.push(text.slice(last));
+  const out = kept.join(" ").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+([.,!?~])/g, "$1").trim();
+  return /[가-힣A-Za-z0-9]/.test(out) ? out : "";
+}
+
+/**
+ * 스트리밍 문장 분할 정규식 — app/api/chat/route.ts streamCompanionReply의 SENTENCE_RE(2026-12-11).
+ *   예전 /[^.!?…。\n]*[.!?…。\n]+/g는 괄호 속 마침표에서도 끊어, 여러 문장짜리 메타 블록이 문장마다 따로 후처리됐다 —
+ *   "질문은 하나만." 같은 조각은 혼자서는 메모로 판별되지 않아 그대로 말해졌다.
+ *   이제 괄호 블록을 한 덩어리로 묶고, 괄호가 닫히기 전에는 그 뒤를 내보내지 않는다(sticky: 매치는 lastIndex에서만 시작해
+ *   열린 괄호 앞에서 멈춘다). 닫히면 블록 전체가 한 문장 안에 들어와 문장 단위 postProcessReply가 통째로 판정하고,
+ *   끝내 안 닫히면 스트림 끝 flush(true)가 남은 버퍼를 한 번에 후처리한다 — 말이 늦어질 뿐 잃지 않는다.
+ *   중첩은 한 단계까지 묶는다. 더 깊으면 끝까지 보류된다(안전 쪽). lastIndex 상태가 있으니 스트림마다 새로 만든다.
+ */
+export function streamSentenceRegex(): RegExp {
+  const nested = "[(（\\[][^()（）\\[\\]]*[)）\\]]";
+  const block = `[(（\\[](?:[^()（）\\[\\]]|${nested})*[)）\\]]`;
+  return new RegExp(`(?:[^.!?…。\\n(（\\[]|${block})*[.!?…。\\n]+`, "y");
+}
+
+/**
  * 응답 후처리 파이프라인 — 11단 변환을 명시적 순서로 실행 + 단계별 관측.
  * 기존 중첩 1줄 호출(양 핸들러 중복)을 단일화. 어떤 단계가 응답을 통째로 비우면 로깅(빈응답 버그 원인 추적).
  * 순서는 load-bearing이므로 변경 주의(removeUngroundedClaims/removeParrot이 빈 문자열을 만들 수 있어 호출부 가드 필수).
@@ -453,7 +523,9 @@ export function postProcessReply(
 ): string {
   const { userText, companionName, ctx, honorific, family, prevAi } = opts;
   const stages: Array<[string, (t: string) => string]> = [
-    // 확인 질문의 답 턴에서만 — 채점 문장 제거(맨 앞: 뒤 단계의 호칭·문두 정리가 남은 문장 기준으로 돌게)
+    // 모델 메타(계획·지시) 괄호 블록 — 가장 먼저: 메모 속 문장을 뒤 단계가 답의 일부로 다루지 않게(2026-12-11)
+    ["stripMetaInstructionBlocks", (t) => stripMetaInstructionBlocks(t)],
+    // 확인 질문의 답 턴에서만 — 채점 문장 제거(메모 다음 맨 앞: 뒤 단계의 호칭·문두 정리가 남은 문장 기준으로 돌게)
     ...(opts.answeringProbe ? [["stripGradingOnAnswer", (t: string) => stripGradingOnAnswer(t)] as [string, (t: string) => string]] : []),
     ["stripMarkdownEmphasis", (t) => stripMarkdownEmphasis(t)],
     ["trimIncomplete", (t) => trimIncomplete(t)],

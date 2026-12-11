@@ -21,12 +21,14 @@ import { NAME_STOPWORDS_BASE, ABSTRACT_NOUN_BLOCKLIST } from "./name-vocab";
 const HONORIFIC_TAG = /(?:아드님|따님|손자|손녀|아들|딸|장남|차남|장녀|차녀|첫째|둘째|셋째|넷째|막내)/;
 
 const NAME_CONTEXT_PATTERNS: RegExp[] = [
-  // "X 아드님", "X 따님" 등 — 호칭 앞 이름
-  new RegExp(`([가-힣]{2,4})\\s*${HONORIFIC_TAG.source}`, "g"),
+  // "X 아드님", "X 따님" 등 — 호칭 앞 이름. 앞에도 한글 경계 — 없으면 "며느님이랑 아드님"의 '느님이랑'처럼
+  //   낱말 중간부터 잡았다(2026-12-11).
+  new RegExp(`(?<![가-힣])([가-힣]{2,4})\\s*${HONORIFIC_TAG.source}`, "g"),
   // "아드님 X", "큰아드님 X 등 — 호칭 뒤 이름
   new RegExp(`${HONORIFIC_TAG.source}\\s*(?:은|는|이|가|이름은?|성함은?)?\\s*([가-힣]{2,4})(?:이고|이며|이지|이고요|이에요|예요|이|이세요|세요|이시|시)`, "g"),
   // "X이가/X이는/X이도" — 친근 종조사. 한글 경계로 합성어 부분매칭 차단(死 정규식 클래스).
-  /(?<![가-힣])([가-힣]{2,4})(?:이가|이는|이도|이야)(?![가-힣])/g,
+  //   '이야'는 문장이 거기서 끝날 때만(계사 "영민이야.") — 말이 이어지면 강조 조사다("수육이야 말할 것도 없고요", 2026-12-11).
+  /(?<![가-힣])([가-힣]{2,4})(?:이가|이는|이도|이야(?!\s*[가-힣]))(?![가-힣])/g,
 ];
 
 // 바깥조사 패턴(위 3번)은 일반·추상명사 FP가 많음("인생이야"·"배역이는") → 그 패턴 후보만 이 목록으로 제외.
@@ -44,6 +46,11 @@ const NAME_STOPWORDS = new Set([
   "오늘", "어제", "그때", "이때", "여기", "거기", "정말", "민지가", "성함", "이름",
   // 조사+종결어미 잔여
   "아버지의", "어머니의", "할아버지의", "할머니의", "민지의",
+  // 호칭 앞뒤에 붙는 칭찬·서술 명사와 한정사 — 사람 이름으로 쓰이지 않는다(2026-12-11 김장 대화: "효자 아드님",
+  //   "아드님이 효자시네요/최고세요/보배시네요", "아드님 덕분이네요", "아드님이 고생이 많으셨겠어요", "그런 아드님").
+  //   ⚠ ABSTRACT_NOUN_BLOCKLIST를 통째로 합치지 않는다 — '재미'처럼 실제 환각 이름이었던 말이 섞여 있다.
+  "효자", "효녀", "효도", "최고", "보배", "기둥", "일꾼", "덕분", "고생", "걱정", "자랑", "생각", "건강", "내외분",
+  "그런", "이런", "저런", "어떤",
 ]);
 
 const HONORIFIC_BASE: Record<string, string[]> = {
@@ -122,8 +129,8 @@ function calculateGrounding(text: string, profile: FullProfile, recentUserText: 
   return { score: grounded / candidates.size, total: candidates.size, ungrounded: candidates.size - grounded };
 }
 
-/** 응답에서 이름 후보 추출 (가족 관계 컨텍스트 있는 명사만) */
-function extractNameCandidates(text: string): Set<string> {
+/** 응답에서 이름 후보 추출 (가족 관계 컨텍스트 있는 명사만). export: 회귀 테스트용(순수 함수). */
+export function extractNameCandidates(text: string): Set<string> {
   const out = new Set<string>();
   for (let pi = 0; pi < NAME_CONTEXT_PATTERNS.length; pi++) {
     const re = NAME_CONTEXT_PATTERNS[pi];
@@ -133,12 +140,19 @@ function extractNameCandidates(text: string): Set<string> {
     while ((m = re.exec(text)) !== null) {
       const cand = m[1];
       if (!cand) continue;
-      if (NAME_STOPWORDS.has(cand)) continue;
+      // 계사 잔여까지 붙어 잡힌 꼴("효자이시네요"→'효자이', "일꾼이시네요"→'일꾼이')도 같은 낱말로 본다
+      if (NAME_STOPWORDS.has(cand) || NAME_STOPWORDS.has(stripNameSuffix(cand))) continue;
       if (/^(있|없|좋|싫|예쁜|좋은|착한|나쁜|많은|적은|크|작)/.test(cand)) continue;
       // 연결어미·부사·관형형으로 끝나는 후보는 이름일 수 없음 — "담가서 아드님들이"의
       // '담가서'가 이름 후보로 잡혀 정상 문장을 삭제하던 FP(2026-06-11 김치 사이클).
       // 주의: '은$'은 실명 어미(지은/하은)라 필터 금지.
       if (/(?:아서|어서|가서|와서|해서|면서|하게|있게|없게|럽게|롭게|껏|도록|는|던|할|실)$/.test(cand)) continue;
+      // 관형형·용언 어간도 이름이 아니다(2026-12-11 김장 대화): 높임 명사 '-님'(형님), 처소·시간 '-에'(주말에),
+      //   높임 '-시-' 앞 어간 '-으/-쁘/-프/-르'(많으시죠·바쁘시죠·모르시죠), 3글자 이상 '-한/-운/-하/-신'
+      //   (든든한·다정한·고마운·듬직하시네요·건강하시죠·와주신), 2글자는 낱말째로만(멋진·귀한·착하시네요·오신·주신 …).
+      //   2글자 '-한/-운/-하/-신' 전체는 실명(지한·지운·은하·영신)과 겹쳐 거르지 않는다.
+      if (/(?:님|에|으|쁘|프|르)$/.test(cand) || (cand.length >= 3 && /[한운하신]$/.test(cand))
+        || /^(?:멋진|귀한|장한|착하|오신|주신|계신|하신|가신|드신|보신)$/.test(cand)) continue;
       // 바깥조사 패턴만 일반·추상명사 제외("인생이야"·"배역이는" 정상문장 삭제 FP, 2026-06-17). 호칭 패턴엔 미적용(환각 이름 보호).
       if (isBareJosa && BARE_JOSA_COMMON_NOUNS.has(cand)) continue;
       out.add(cand);
@@ -189,6 +203,22 @@ function isFamilyContextGrounded(name: string, profile: FullProfile, recentUserT
     if ((profile.facts ?? []).some((f) => f.factValue.includes(cand))) return true;
   }
   return false;
+}
+
+/**
+ * 이번 발화가 가족(이름)을 '묻는' 말인가 — 질문 신호와 가족·이름 지칭이 함께 있을 때만(2026-12-11).
+ *   예전엔 최근 발화에 '아들'만 있어도 참이라, 질문이 아닌 말에도 "가족분 정보를 모른다"로 되물었다.
+ *   음성 전사엔 물음표가 잘 안 붙어 "뭐였지·기억나·누구" 같은 말도 질문 신호로 본다.
+ */
+const QUESTION_CUE_RE = /[?？]|누구|이름이?\s*뭐|뭐였|뭐더라|기억\s*나|기억(?:해|하니|하지|하냐)|알려\s*(?:줘|주)/;
+const FAMILY_OR_NAME_RE = /가족|아들|딸|손주|손자|손녀|아드님|따님|아내|남편|며느리|사위|영감|안사람|이름|성함|누구/;
+function askedAboutFamily(text: string): boolean {
+  return QUESTION_CUE_RE.test(text) && FAMILY_OR_NAME_RE.test(text);
+}
+
+/** 이름 문장을 뺀 나머지가 그대로 낼 만한 답인가 — 호칭·구두점만 남은 조각("할머니!")은 아니다 */
+function isUsableRemainder(text: string, honorific: string): boolean {
+  return text.split(honorific).join("").replace(/[^가-힣]/g, "").length >= 5;
 }
 
 const SAID_NEGATIVE_RE = /(?:안|않|없|아니|적\s*없)[가-힣\s]{0,15}(?:다고|라고)\s*(?:하셨|했|말씀|그러셨|하시)/;
@@ -292,22 +322,25 @@ export function factCheckResponse(input: CheckInput): CheckResult {
     }
     result.cleaned = kept.join(" ").replace(/\s{2,}/g, " ").trim();
 
-    // 너무 많이 잘려서 응답이 짧아지면(20자 미만), 안전한 fallback 메시지로 대체.
-    // "재미/영민" 같은 환각 이름이 응답의 핵심이었을 때 깨진 결과 노출 방지.
+    // 너무 많이 잘려서 응답이 짧아지면(20자 미만) — "재미/영민" 같은 환각 이름이 응답의 핵심이었을 때 깨진 결과 노출 방지.
+    //   가족을 '물었을 때'만 "가족분 정보를 모른다, 다시 말해 달라"로 답한다. 묻지 않았으면 되묻지 않는다 — 남은 문장이
+    //   답이 되면 그대로 두고, 없으면 부드럽게 대화를 잇는다(2026-12-11: "…김치 걱정은 없어. 든든하지."에 최근 발화에
+    //   '아들'이 있다는 이유만으로 가족 정보 문구가 나갔다).
+    let usedFallback = false;
     if (result.cleaned.length < 20) {
-      const selfSubj = nameSubj(input.companionName || "민지");  // "지윤이가" / "민지가"
-      const askedFamilyInfo = /가족|아들|딸|손주|아드님|따님|아내|남편/.test(input.recentUserText) ||
-                              /이름|누구|뭐였|기억하|알려/.test(input.recentUserText);
-      if (askedFamilyInfo) {
+      if (askedAboutFamily(input.currentUserText || input.recentUserText)) {
+        const selfSubj = nameSubj(input.companionName || "민지");  // "지윤이가" / "민지가"
         result.cleaned = `${input.honorific}, 죄송해요. 가족분 정보를 ${selfSubj} 정확히 알지 못해서요. 혹시 다시 한 번 말씀해주실 수 있으세요?`;
-      } else {
-        result.cleaned = `${input.honorific}, ${selfSubj} 잠시 헷갈렸나 봐요. 다시 한 번 말씀해주실 수 있으세요?`;
+        usedFallback = true;
+      } else if (!isUsableRemainder(result.cleaned, input.honorific)) {
+        result.cleaned = `${input.honorific}, 말씀 잘 들었어요. 이야기 더 들려주세요.`;
+        usedFallback = true;
       }
     }
 
     console.warn("[fact-check] removed ungrounded names:", JSON.stringify({
       ungroundedCount: ungrounded.length, removed: result.removed.length, warningCount: result.warnings.length, // PII(이름) 미로깅
-      finalLength: result.cleaned.length, usedFallback: result.cleaned.length < 80 && result.cleaned.includes("헷갈렸나 봐요"),
+      finalLength: result.cleaned.length, usedFallback,
       groundingScore: result.groundingScore.toFixed(2),
     }));
   } else if (result.warnings.length > 0) {

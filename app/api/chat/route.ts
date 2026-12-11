@@ -8,7 +8,7 @@ import { factCheckResponse } from "@/lib/chat/fact-checker";
 import type { FullProfile } from "@/lib/chat/profile";
 import { maybeTriggerSummaryRollup } from "@/lib/chat/summary-trigger";
 import { normalizeImnida } from "@/lib/chat/korean-particle";
-import { postProcessReply } from "@/lib/chat/postprocess";
+import { postProcessReply, streamSentenceRegex } from "@/lib/chat/postprocess";
 import { classifyIntent, buildIntentHint } from "@/lib/chat/intent-classifier";
 import type { ChatRequestBody } from "@/lib/chat/types";
 import { ChatRequestSchema } from "@/lib/chat/validation";
@@ -497,7 +497,7 @@ function streamCompanionReply(opts: {
   timings?: Record<string, number>; // 계측(있으면 done에 실어 보냄)
   onComplete: (fullText: string, fallbackUsed: boolean) => Promise<void>;
 }): Response {
-  const SENTENCE_RE = /[^.!?…。\n]*[.!?…。\n]+/g;
+  const SENTENCE_RE = streamSentenceRegex(); // 괄호 블록은 닫힐 때까지 한 덩어리 — 여러 문장짜리 메타 메모가 감지 전에 말해지지 않게(2026-12-11)
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {

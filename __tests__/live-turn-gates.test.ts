@@ -342,3 +342,28 @@ describe("최후 안전망 — 감지 결과를 클라에 돌려준다 (2026-10-
     expect(r.body.emergencyLevel).toBeUndefined();
   });
 });
+
+describe("AI 전사 저장 — 모델 메타(계획·지시) 괄호 블록은 지우고 저장한다 (2026-12-11)", () => {
+  it("'(사용자 발화: … -> … 규칙: 1. … 2. …)' 메모는 빼고, 나머지 답은 그대로 저장한다", async () => {
+    const leaked = '스무 장 맞아요. (사용자 발화: "다섯 장씩 네 봉지면 스무 장이지." -> 계산 정답. 규칙: 1. 2문장 이내. 2. 질문은 하나만.) 계산도 척척 잘하시네요.';
+    const r = await call(req("다섯 장씩 네 봉지면 스무 장이지", leaked));
+    expect(r.status).toBe(200);
+    const saved = String(saveMessages.mock.calls[0][0].assistantContent);
+    // 🔒 이전: /api/chat만 후처리를 거쳐, 운영 기본값인 Live 경로는 메모를 그대로 대화 이력에 남겼다
+    expect(saved).not.toContain("사용자 발화");
+    expect(saved).not.toContain("규칙");
+    expect(saved).toContain("스무 장 맞아요");
+    expect(saved).toContain("계산도 척척 잘하시네요");
+  });
+
+  it("메모뿐인 전사는 '전사 없음'으로 저장한다(사용자 발화 처리는 그대로)", async () => {
+    const r = await call(req("오늘 산책 다녀왔어", "(사용자 발화: 산책 -> 공감. 규칙: 1. 짧게 2. 질문은 하나만)"));
+    expect(r.status).toBe(200);
+    expect(saveMessages.mock.calls[0][0].assistantContent).toBe("(음성 응답 — 전사 없음)");
+  });
+
+  it("평범한 괄호는 그대로 둔다", async () => {
+    await call(req("노래교실 다녀왔어", "찔레꽃(장사익 노래) 부르셨군요."));
+    expect(saveMessages.mock.calls[0][0].assistantContent).toBe("찔레꽃(장사익 노래) 부르셨군요.");
+  });
+});

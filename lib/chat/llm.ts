@@ -9,6 +9,7 @@ import { GoogleGenAI, HarmCategory, HarmBlockThreshold, type GenerateContentResp
 import { geminiTuning } from "@/lib/ai/gemini-config";
 import { nameSubj } from "@/lib/chat/korean-particle";
 import { salvageJsonLeak } from "@/lib/chat/sanitize";
+import { stripMetaInstructionBlocks } from "@/lib/chat/postprocess";
 
 export function getApiKey(): string {
   const key = process.env.GEMINI_API_KEY;
@@ -274,6 +275,9 @@ export function stripReasoningTrace(text: string, opts?: { isUserSpeech?: boolea
   //   괄호로 감싸졌거나 콜론이 따라올 때만 라벨로 간주 — "생각해보니…" 같은 정상 발화는 보존.
   t = t.replace(/^\s*[([（]\s*(?:생각|사고|추론|계획|혼잣말)\s*[)\]）]\s*/, "");
   t = t.replace(/^\s*(?:생각|사고|추론|계획)\s*[:：]\s*/, "");
+  // 1.3) 한국어 메타(계획·지시) 괄호 블록 — "(사용자 발화: … -> … 규칙: 1. …)"(2026-12-11). 인사·재참여는
+  //   postProcessReply를 안 거치므로 여기서도 지운다. 동반자 출력에만 — 사용자 발화(STT)는 건드리지 않는다.
+  if (!opts?.isUserSpeech) t = stripMetaInstructionBlocks(t);
 
   // 1.5) 도구코드(googleSearch 등)가 포함된 코드블록은 통째로 제거
   t = t.replace(/```[\s\S]*?```/g, (block) =>

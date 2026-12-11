@@ -21,6 +21,7 @@ import { maybeTriggerSummaryRollup } from "@/lib/chat/summary-trigger";
 import { isLiveBetaEnabledServer } from "@/lib/feature-flags";
 import { getDailyUsage, buildDailyLimitReplyForUser } from "@/lib/usage/daily-limit";
 import { EXCLUDE_OBSERVATION, neutralizeObservationPrefix } from "@/lib/chat/observation";
+import { stripMetaInstructionBlocks } from "@/lib/chat/postprocess";
 
 export async function POST(req: Request) {
   // 라이브 베타 서버 게이트(2026-07-07 감사) — UI 링크 숨김과 짝. 플래그 없으면 저장 경로도 차단.
@@ -70,7 +71,9 @@ export async function POST(req: Request) {
    *   내지 않는 턴(빈 응답·안전 차단·누출 정리 후 빈 텍스트)이면 어르신의 응급 발화가 판정·마킹·알림
    *   없이 사라졌다. /api/chat은 모델이 실패해도 응급 처리를 따로 한다 — 응급 판정의 입력은 사용자 발화다.
    */
-  const aiTextRaw = String(body?.aiText || "").slice(0, 4000).trim();
+  // 모델 메타(계획·지시) 괄호 블록은 지우고 저장 — /api/chat은 postProcessReply가 지우지만 Live 전사는 후처리 없이
+  //   대화 이력·기억에 그대로 들어갔다(2026-12-11, lib/chat/postprocess stripMetaInstructionBlocks). 메모뿐이면 '전사 없음'.
+  const aiTextRaw = stripMetaInstructionBlocks(String(body?.aiText || "").slice(0, 4000)).trim();
   const aiText = aiTextRaw || "(음성 응답 — 전사 없음)";
   const conversationId = typeof body?.conversationId === "string" ? body.conversationId.slice(0, 100) : undefined;
   if (!userText || !conversationId) {
