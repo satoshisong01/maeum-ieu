@@ -15,20 +15,23 @@
 import { prisma } from "@/lib/prisma";
 import { computeOverallAvg, detectAcuteChange, classifySeverity, type DomainStat } from "@/lib/health/severity";
 import { notifyGuardian } from "@/lib/chat/emergency-notify";
+import { toKstDateString } from "@/lib/chat/time";
 
 const DEBOUNCE_MS = 72 * 60 * 60 * 1000; // 72시간
 const CATEGORY = "cognitive_decline";
 
 export async function fetchDomainStats(userId: string, fromDaysAgo: number, toDaysAgo: number): Promise<DomainStat[]> {
   // fromDaysAgo(과거) ~ toDaysAgo(최근) 구간의 영역별 평균/건수. 예: (36, 7) = 이전 30일, (6, 0) = 최근 7일.
+  // 기준일은 KST 오늘(session_date를 쓰는 toKstDateString과 같은 함수) — DB 세션 날짜(UTC)면
+  //   00~09시(KST)엔 오늘 평가가 '최근 7일'에서 빠졌다(2026-12-11).
   return prisma.$queryRawUnsafe<DomainStat[]>(
     `SELECT AVG(score)::float AS avg_score, COUNT(*)::int AS count
        FROM cognitive_assessments
       WHERE user_id = $1
-        AND session_date >= CURRENT_DATE - ($2::int * INTERVAL '1 day')
-        AND session_date <= CURRENT_DATE - ($3::int * INTERVAL '1 day')
+        AND session_date >= $4::date - ($2::int * INTERVAL '1 day')
+        AND session_date <= $4::date - ($3::int * INTERVAL '1 day')
       GROUP BY domain`,
-    userId, fromDaysAgo, toDaysAgo,
+    userId, fromDaysAgo, toDaysAgo, toKstDateString(new Date()),
   );
 }
 

@@ -108,7 +108,8 @@ export default function ExamReportPage() {
               {sessions.map((e, i) => (
                 <tr key={e.id} className="border-b border-zinc-100">
                   <td className="py-1">{sessions.length - i}회</td>
-                  <td>{e.startedAt.slice(0, 10)}</td>
+                  {/* 검진일은 KST — ISO 앞 10자는 UTC 날짜라 09시 전 검진이 전날로 찍혔다(2026-12-11) */}
+                  <td>{new Date(e.startedAt).toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" })}</td>
                   <td>{e.totalScore != null && e.coverage.sufficient ? `${e.totalScore}/${e.maxScore}` : "-"}</td>
                   <td>{e.formalLabel ?? e.evalLabel ?? "-"}</td>
                   <td>{e.coverage.answered}/{e.coverage.total}</td>

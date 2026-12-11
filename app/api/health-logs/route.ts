@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { computeOverallAvg, detectAcuteChange } from "@/lib/health/severity";
 import { fetchDomainStats } from "@/lib/health/cognitive-alert";
+import { toKstDateString } from "@/lib/chat/time";
 
 interface CognitiveRow {
   domain: string;
@@ -72,8 +73,8 @@ export async function GET() {
               COUNT(*) FILTER (WHERE score < 1)::int AS normal,
               COUNT(*) FILTER (WHERE score >= 1 AND score < 2)::int AS borderline,
               COUNT(*) FILTER (WHERE score >= 2)::int AS warning
-       FROM cognitive_assessments WHERE user_id = $1 AND session_date >= CURRENT_DATE - INTERVAL '14 days'
-       GROUP BY session_date ORDER BY session_date ASC`, userId,
+       FROM cognitive_assessments WHERE user_id = $1 AND session_date >= $2::date - INTERVAL '14 days'
+       GROUP BY session_date ORDER BY session_date ASC`, userId, toKstDateString(new Date()), // 오늘 = KST 날짜(2026-12-11, DB 세션 날짜는 UTC)
     );
   } catch { /* cognitive_assessments 테이블 없을 수 있음 */ }
 
@@ -91,7 +92,9 @@ export async function GET() {
   let emergencyDaily: EmergencyDaily[] = [];
   try {
     emergencyDaily = await prisma.$queryRawUnsafe<EmergencyDaily[]>(
-      `SELECT to_char(m."createdAt" AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS day,
+      // "createdAt"은 Prisma DateTime = 시간대 없는 timestamp(UTC 값). 'Asia/Seoul'만 붙이면 그 값을 서울 시각으로 읽어
+      //   거꾸로 9시간을 빼 — 00~18시(KST) 응급이 전날로 묶였다. UTC로 먼저 읽고 서울 시각으로 바꾼다(2026-12-11).
+      `SELECT to_char((m."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS day,
               COUNT(*) FILTER (WHERE m."emergencyLevel" = 1)::int AS l1,
               COUNT(*) FILTER (WHERE m."emergencyLevel" = 2)::int AS l2,
               COUNT(*) FILTER (WHERE m."emergencyLevel" = 3)::int AS l3

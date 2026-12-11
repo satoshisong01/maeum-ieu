@@ -35,7 +35,7 @@ export async function GET() {
         `SELECT c."userId" AS user_id,
                 COUNT(*) FILTER (WHERE m.role = 'user') AS total_msgs,
                 COUNT(*) FILTER (WHERE m.role = 'user' AND m."createdAt" >= NOW() - INTERVAL '7 days') AS msgs_7d,
-                COUNT(DISTINCT DATE(m."createdAt" AT TIME ZONE 'Asia/Seoul'))
+                COUNT(DISTINCT DATE((m."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Seoul'))
                   FILTER (WHERE m."createdAt" >= NOW() - INTERVAL '30 days') AS active_days_30d,
                 COUNT(*) FILTER (WHERE m.role = 'user' AND m."emergencyLevel" >= 2 AND m."createdAt" >= NOW() - INTERVAL '30 days') AS emerg_30d,
                 MAX(CASE WHEN m.role = 'user' THEN m."createdAt" END) AS last_at

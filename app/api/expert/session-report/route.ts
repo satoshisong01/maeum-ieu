@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { toKstDateString } from "@/lib/chat/time";
 
 interface Row { domain: string; score: number; evidence: string | null; note: string | null; created_at: string }
 interface DayRow { d: string; n: number }
@@ -35,8 +36,8 @@ export async function GET(req: Request) {
     prisma.$queryRawUnsafe<Row[]>(
       `SELECT domain, score, evidence, note, to_char(created_at AT TIME ZONE 'Asia/Seoul', 'HH24:MI') AS created_at
          FROM cognitive_assessments
-        WHERE user_id = $1 AND session_date = COALESCE($2::date, (now() AT TIME ZONE 'Asia/Seoul')::date)
-        ORDER BY created_at ASC`, session.user.id, date),
+        WHERE user_id = $1 AND session_date = $2::date
+        ORDER BY created_at ASC`, session.user.id, date ?? toKstDateString(new Date())), // 기본 오늘(KST) — 다른 창과 같은 기준(2026-12-11)
   ]);
 
   // 영역별 정리 — 해당 영역의 최고(=최악) 점수와 근거 목록

@@ -23,7 +23,7 @@ interface Detail {
   domains: DomainRow[]; weekly: WeekRow[]; events: EventRow[];
   emergencies?: { level: number; category: string; at: string; notified: boolean; utterance: string }[];
   sessions?: { date: string; overallAvg: number | null; tier: string; count: number; domains: { label: string; avg: number }[] }[];
-  medication?: { items: { id: string; label: string; times: string[]; enabled: boolean }[]; todayConfirmed: string[]; weekCompliance: { confirmed: number; expected: number } };
+  medication?: { items: { id: string; label: string; times: string[]; enabled: boolean }[]; todayConfirmed: string[]; weekCompliance: { confirmed: number; expected: number; rate: number | null } };
   cistEstimate?: { earned: number; max: number; assessedDomains: number } | null;
   examDisclaimer?: string;
   examSessions?: ExamSession[];
@@ -80,7 +80,8 @@ function GuardianSummary({ d }: { d: Detail }) {
   const care = !!d.needsCare;
   const fmt = (s: string | null | undefined) => s ? new Date(s).toLocaleString("ko-KR", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
   const comp = d.medication?.weekCompliance;
-  const compPct = comp && comp.expected > 0 ? Math.round((comp.confirmed / comp.expected) * 100) : null;
+  // 이행률은 서버가 계산(lib/health/medication-adherence, 100% 상한) — 예정 0회(오늘 등록·첫 슬롯 전)면 null → 섹션 숨김
+  const compPct = comp?.rate ?? null;
   return (
     <>
       {/* 핵심 상태 — 크게 */}
@@ -371,8 +372,9 @@ export default function PatientDetailPage() {
               <section className="mb-6 rounded-2xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-zinc-700 dark:text-zinc-200">복약 · 오늘</h2>
-                  {data.medication.weekCompliance.expected > 0 && (() => {
-                    const pct = Math.round((data.medication.weekCompliance.confirmed / data.medication.weekCompliance.expected) * 100);
+                  {/* rate null = 예정 0회(오늘 등록·첫 슬롯 전) → 배지 숨김. 0%·빨강으로 보이지 않게(2026-12-11) */}
+                  {data.medication.weekCompliance.rate != null && (() => {
+                    const pct = data.medication.weekCompliance.rate;
                     const tone = pct >= 80 ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-200" : pct >= 50 ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-200" : "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-200";
                     return <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${tone}`}>이번 주 이행 {pct}%</span>;
                   })()}

@@ -12,6 +12,7 @@ import { classifyProvisional, classifyFormal, compareSessions, summarizeExamTren
 import { itemLabel } from "@/lib/screening/cist-bank";
 import { buildExamQa } from "@/lib/screening/exam-qa";
 import { toKstDateString } from "@/lib/chat/time";
+import { adherenceWindow, weeklyAdherence, type WeekCompliance } from "@/lib/health/medication-adherence";
 import { resolveViewerRole } from "@/lib/roles";
 import { BILLING_ENFORCE } from "@/lib/billing/plans";
 import { getEntitlement } from "@/lib/billing/entitlement";
@@ -46,13 +47,17 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ error: "연결되지 않은 환자입니다." }, { status: 403 });
   }
 
+  // 창의 '오늘'은 KST 날짜(session_date·taken_date를 쓰는 toKstDateString과 같은 함수·같은 시계).
+  //   DB 세션 날짜(운영 RDS=UTC)를 쓰면 00~09시(KST)엔 오늘 행이 '최근 7일'에서 빠졌다(2026-12-11 08:56 실측: 전 영역 0건).
+  const now = new Date();
+  const today = toKstDateString(now);
   const domainStats = (from: number, to: number) => prisma.$queryRawUnsafe<DomainRow[]>(
     `SELECT domain, AVG(score)::float AS avg_score, COUNT(*)::int AS count
        FROM cognitive_assessments
       WHERE user_id = $1
-        AND session_date >= CURRENT_DATE - ($2::int * INTERVAL '1 day')
-        AND session_date <= CURRENT_DATE - ($3::int * INTERVAL '1 day')
-      GROUP BY domain`, patientId, from, to);
+        AND session_date >= $4::date - ($2::int * INTERVAL '1 day')
+        AND session_date <= $4::date - ($3::int * INTERVAL '1 day')
+      GROUP BY domain`, patientId, from, to, today);
 
   const [patient, recent, baseline, weekly, events] = await Promise.all([
     prisma.user.findUnique({ where: { id: patientId }, select: { name: true, age: true, gender: true, createdAt: true } }),
@@ -62,8 +67,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       `SELECT to_char(date_trunc('week', session_date), 'YYYY-MM-DD') AS week_start,
               AVG(score)::float AS avg_score, COUNT(*)::int AS count
          FROM cognitive_assessments
-        WHERE user_id = $1 AND session_date >= CURRENT_DATE - INTERVAL '56 day'
-        GROUP BY 1 ORDER BY 1`, patientId),
+        WHERE user_id = $1 AND session_date >= $2::date - INTERVAL '56 day'
+        GROUP BY 1 ORDER BY 1`, patientId, today),
     prisma.$queryRawUnsafe<EventRow[]>(
       `SELECT domain, score, note, evidence, to_char(session_date, 'YYYY-MM-DD') AS session_date
          FROM cognitive_assessments
@@ -113,18 +118,18 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   // 복약 — 일정 + 오늘 복용 + 주간 이행률(보호자·전문가 열람용, 읽기전용)
   let medications: { id: string; label: string; times: string[]; enabled: boolean }[] = [];
   let medToday: string[] = [];
-  let medWeek = { confirmed: 0, expected: 0 };
+  let medWeek: WeekCompliance = { confirmed: 0, expected: 0, rate: null };
   try {
     const meds = await prisma.medicationSchedule.findMany({ where: { userId: patientId }, orderBy: { createdAt: "asc" } });
     medications = meds.map((m) => ({ id: m.id, label: m.label, times: Array.isArray(m.times) ? (m.times as string[]) : [], enabled: m.enabled }));
-    const today = toKstDateString(new Date());
     const tRows = await prisma.$queryRawUnsafe<{ schedule_id: string; dose_time: string }[]>(
       `SELECT schedule_id, dose_time FROM medication_log WHERE user_id = $1 AND taken_date = $2::date AND status = 'confirmed'`, patientId, today);
     medToday = tRows.map((r) => `${r.schedule_id}|${r.dose_time}`);
+    // 이행률 — 등록 이후·이미 지난 슬롯만 예정으로 센다(lib/health/medication-adherence, 2026-12-11)
+    const win = adherenceWindow(now);
     const wRows = await prisma.$queryRawUnsafe<{ c: number }[]>(
-      `SELECT COUNT(*)::int AS c FROM medication_log WHERE user_id = $1 AND status = 'confirmed' AND taken_date >= CURRENT_DATE - INTERVAL '6 days'`, patientId);
-    const dailyDoses = medications.filter((m) => m.enabled).reduce((s, m) => s + m.times.length, 0);
-    medWeek = { confirmed: wRows[0]?.c ?? 0, expected: dailyDoses * 7 };
+      `SELECT COUNT(*)::int AS c FROM medication_log WHERE user_id = $1 AND status = 'confirmed' AND taken_date BETWEEN $2::date AND $3::date`, patientId, win.from, win.to);
+    medWeek = weeklyAdherence(meds, wRows[0]?.c ?? 0, now);
   } catch { /* medication_log 미생성 환경 방어 */ }
 
   // ── 보호자(guardian) 요약 응답 ──
@@ -288,7 +293,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     examSessions = built;
     // 회차 추세 — 평가가능(자료충분·점수있음) 회차를 시간순(오래된→최신)으로 분석
     const chrono = [...built].reverse().filter((e) => e.totalScore != null && e.maxScore && e.coverage.sufficient);
-    examTrendPoints = chrono.map((e, i) => ({ round: i + 1, date: e.startedAt.slice(0, 10), score: e.totalScore as number, max: e.maxScore as number, band: e.evalBand }));
+    // 날짜는 KST — ISO 앞 10자는 UTC 날짜라 09시 전 검진이 전날로 찍혔다(2026-12-11)
+    examTrendPoints = chrono.map((e, i) => ({ round: i + 1, date: toKstDateString(new Date(e.startedAt)), score: e.totalScore as number, max: e.maxScore as number, band: e.evalBand }));
     examTrend = summarizeExamTrend(chrono.map((e) => ({ score: e.totalScore as number, max: e.maxScore as number })));
   } catch { /* exam_session 미생성 환경 방어 */ }
 

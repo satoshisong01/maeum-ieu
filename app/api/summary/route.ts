@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { computeOverallAvg, classifySeverity, detectAcuteChange, RISK_DOMAIN_THRESHOLD } from "@/lib/health/severity";
+import { toKstDateString } from "@/lib/chat/time";
 
 const DOMAIN_LABELS: Record<string, string> = {
   orientation_time: "시간 지남력",
@@ -65,15 +66,20 @@ export async function GET(req: Request) {
   );
   const activeDays = uniqueDays.size;
 
+  // 아래 session_date 창의 '오늘'은 KST 날짜 — 저장과 같은 toKstDateString. DB 세션 날짜(UTC)면
+  //   00~09시(KST)엔 오늘 평가가 창 밖으로 밀렸다(2026-12-11).
+  const today = toKstDateString(new Date());
+
   // 기간 내 인지 평가 영역별 통계
   let domainStats: AssessmentRow[] = [];
   try {
     domainStats = await prisma.$queryRawUnsafe<AssessmentRow[]>(
       `SELECT domain, ROUND(AVG(score)::numeric, 2)::float AS avg_score, COUNT(*)::int AS count
-       FROM cognitive_assessments WHERE user_id = $1 AND session_date >= CURRENT_DATE - ($2::int * INTERVAL '1 day')
+       FROM cognitive_assessments WHERE user_id = $1 AND session_date >= $3::date - ($2::int * INTERVAL '1 day')
        GROUP BY domain ORDER BY avg_score DESC`,
       userId,
       days,
+      today,
     );
   } catch { /* 테이블 없을 수 있음 */ }
 
@@ -100,11 +106,11 @@ export async function GET(req: Request) {
       prisma.$queryRawUnsafe<AssessmentRow[]>(
         `SELECT domain, ROUND(AVG(score)::numeric, 2)::float AS avg_score, COUNT(*)::int AS count
          FROM cognitive_assessments WHERE user_id = $1 AND ${clause} GROUP BY domain`,
-        userId,
+        userId, today,
       );
-    const recentStats = await winQuery("session_date >= CURRENT_DATE - '7 days'::interval");
+    const recentStats = await winQuery("session_date >= $2::date - '7 days'::interval");
     const baseStats = await winQuery(
-      "session_date < CURRENT_DATE - '7 days'::interval AND session_date >= CURRENT_DATE - '35 days'::interval",
+      "session_date < $2::date - '7 days'::interval AND session_date >= $2::date - '35 days'::interval",
     );
     trend = detectAcuteChange({
       recentAvg: computeOverallAvg(recentStats),
@@ -134,8 +140,8 @@ export async function GET(req: Request) {
       );
       const recent14 = await prisma.$queryRawUnsafe<AssessmentRow[]>(
         `SELECT domain, ROUND(AVG(score)::numeric, 2)::float AS avg_score, COUNT(*)::int AS count
-         FROM cognitive_assessments WHERE user_id = $1 AND session_date >= CURRENT_DATE - '14 days'::interval GROUP BY domain`,
-        userId,
+         FROM cognitive_assessments WHERE user_id = $1 AND session_date >= $2::date - '14 days'::interval GROUP BY domain`,
+        userId, today,
       );
       const r = detectAcuteChange({
         recentAvg: computeOverallAvg(recent14), recentCount: recent14.reduce((s, d) => s + d.count, 0),

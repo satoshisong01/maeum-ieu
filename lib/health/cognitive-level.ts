@@ -11,6 +11,7 @@
 import { prisma } from "@/lib/prisma";
 import { fetchDomainStats } from "@/lib/health/cognitive-alert";
 import { computeOverallAvg, classifySeverity, RISK_DOMAIN_THRESHOLD, type SeverityTier } from "@/lib/health/severity";
+import { toKstDateString } from "@/lib/chat/time";
 
 export interface CognitiveTierResult {
   tier: SeverityTier;
@@ -36,9 +37,9 @@ export async function getWeakDomainsForPrompt(userId: string): Promise<string[]>
   try {
     const rows = await prisma.$queryRawUnsafe<{ domain: string }[]>(
       `SELECT domain FROM cognitive_assessments
-        WHERE user_id = $1 AND session_date >= CURRENT_DATE - INTERVAL '30 day'
+        WHERE user_id = $1 AND session_date >= $3::date - INTERVAL '30 day'
         GROUP BY domain HAVING AVG(score) >= $2`,
-      userId, RISK_DOMAIN_THRESHOLD);
+      userId, RISK_DOMAIN_THRESHOLD, toKstDateString(new Date())); // 오늘 = KST 날짜(2026-12-11, DB 세션 날짜는 UTC)
     return rows.map((r) => r.domain);
   } catch { return []; }
 }

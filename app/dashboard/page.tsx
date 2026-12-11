@@ -62,7 +62,7 @@ export default function DashboardPage() {
   const [emergency, setEmergency] = useState<EmergencyData | null>(null);
   const [medications, setMedications] = useState<Medication[] | null>(null);
   const [todayConfirmed, setTodayConfirmed] = useState<string[]>([]);
-  const [weekCompliance, setWeekCompliance] = useState<{ confirmed: number; expected: number } | null>(null);
+  const [weekCompliance, setWeekCompliance] = useState<{ confirmed: number; expected: number; rate: number | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -266,8 +266,9 @@ export default function DashboardPage() {
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-zinc-700">복약 일정 · 오늘</h2>
               <div className="flex items-center gap-2">
-                {weekCompliance && weekCompliance.expected > 0 && (() => {
-                  const pct = Math.round((weekCompliance.confirmed / weekCompliance.expected) * 100);
+                {/* 이행률은 서버 계산(100% 상한) — null = 예정 0회(오늘 등록·첫 슬롯 전)라 배지 숨김(2026-12-11) */}
+                {weekCompliance && weekCompliance.rate != null && (() => {
+                  const pct = weekCompliance.rate;
                   const tone = pct >= 80 ? "bg-green-100 text-green-700" : pct >= 50 ? "bg-yellow-100 text-yellow-700" : "bg-red-100 text-red-700";
                   return <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>이번 주 이행 {pct}%</span>;
                 })()}
